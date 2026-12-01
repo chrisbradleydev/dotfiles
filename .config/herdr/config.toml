@@ -9,3 +9,10 @@ onboarding = false
 # worktree
 open_worktree = "prefix+shift+o"
 remove_worktree = "prefix+shift+p"
+
+[ui.sidebar.agents.rows_by_agent]
+pi = [
+  ["state_icon", "machine", "workspace", "tab"],
+  ["agent", { token = "$model", dim = true }],
+]
+
