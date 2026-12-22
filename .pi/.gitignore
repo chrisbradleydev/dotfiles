@@ -40,4 +40,7 @@ agent/*
 !agent/themes/*.json
 !agent/extensions/
 !agent/extensions/**
+!agent/skillsets/
+!agent/skillsets/**
+agent/skillsets/.generated/
 !agent/mcp.json

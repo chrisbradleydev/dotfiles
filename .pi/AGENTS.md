@@ -10,9 +10,10 @@
 ├── tsconfig.json         # Strict, bundler mode, ESNext, noEmit
 ├── agent/
 │   ├── settings.json     # Provider, model, theme, packages
-│   └── extensions/       # Local TypeScript extensions
-│       ├── <name>/       # Pi extension
-│       ├── <name>/test/  # Pi extension tests
+│   ├── extensions/       # Local TypeScript extensions
+│   │   ├── <name>/       # Pi extension
+│   │   ├── <name>/test/  # Pi extension tests
+│   └── skillsets/        # Skillsets and skill variations, managed with alt+s in Pi
 ```
 
 Skills live in `~/.agents/skills/`. **Do not** install them here.
@@ -26,6 +27,7 @@ Skills live in `~/.agents/skills/`. **Do not** install them here.
 | Create extension | `~/.pi/agent/extensions/<name>/` with `package.json` |
 | Create standalone extension | `~/.pi/agent/extensions/<name>.ts` |
 | Create skill | `~/.agents/skills/<name>/SKILL.md` |
+| Change a skill for one skillset | `~/.pi/agent/skillsets/<skillset>/variations/<skill>/SKILL.md` |
 
 ## Conventions
 
@@ -41,5 +43,5 @@ Skills live in `~/.agents/skills/`. **Do not** install them here.
 - Installing deps at workspace root for extension-specific needs (use per-package)
 - Committing `node_modules/` (gitignored per-extension)
 - Editing `~/.pi/agent/settings.json` outside dotfiles repo
-- Adding runtime state files to git (most of `~/.pi/agent/*` is gitignored, only extensions/settings un-ignored)
+- Adding runtime state files to git (most of `~/.pi/agent/*` is gitignored, only extensions/settings/skillsets un-ignored)
 - Duplicating skills under `~/.pi/agent/skills/`, they belong in `~/.agents/skills/`

@@ -2,7 +2,7 @@
   "name": ".pi",
   "type": "module",
   "private": true,
-  "packageManager": "bun@1.4.0",
+  "packageManager": "bun@1.4.5",
   "workspaces": [
     "agent/extensions/*"
   ],
@@ -10,9 +10,9 @@
     "check": "echo 'Workspace checks go here'"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "^0.84.2",
-    "@earendil-works/pi-coding-agent": "^0.84.2",
-    "@earendil-works/pi-tui": "^0.84.2"
+    "@earendil-works/pi-ai": "^1.11.0",
+    "@earendil-works/pi-coding-agent": "^1.11.0",
+    "@earendil-works/pi-tui": "^1.11.0"
   },
   "devDependencies": {
     "@types/bun": "^1.4.0"
