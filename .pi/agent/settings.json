@@ -11,5 +11,7 @@
   "npmCommand": [
     "bun"
   ],
-  "packages": []
+  "packages": [
+    "https://github.com/earendil-works/pi-claude-code"
+  ]
 }
