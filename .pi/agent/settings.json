@@ -1,8 +1,8 @@
 {
-  "lastChangelogVersion": "1.7.0",
+  "lastChangelogVersion": "1.11.0",
   "theme": "catppuccin-macchiato",
   "defaultProvider": "openai",
-  "defaultModel": "gpt-5-nano",
+  "defaultModel": "gpt-6-luna",
   "defaultThinkingLevel": "medium",
   "enableInstallTelemetry": false,
   "hideThinkingBlock": false,
