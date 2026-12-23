@@ -1,5 +1,4 @@
 # dependencies (bun install)
-node_modules
 
 # output
 out
@@ -31,7 +30,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .DS_Store
 
 # pi coding agent
-**/node_modules/
 agent/*
 !agent/settings.json
 !agent/tsconfig.json
@@ -44,3 +42,4 @@ agent/*
 !agent/skillsets/**
 agent/skillsets/.generated/
 !agent/mcp.json
+**/node_modules/

@@ -2,7 +2,7 @@
   "lastChangelogVersion": "1.11.0",
   "theme": "catppuccin-macchiato",
   "defaultProvider": "openai",
-  "defaultModel": "gpt-6-luna",
+  "defaultModel": "claude-sonnet-5-6",
   "defaultThinkingLevel": "medium",
   "enableInstallTelemetry": false,
   "hideThinkingBlock": false,
