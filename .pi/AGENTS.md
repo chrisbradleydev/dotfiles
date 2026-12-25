@@ -27,6 +27,7 @@ Skills live in `~/.agents/skills/`. **Do not** install them here.
 | Create extension | `~/.pi/agent/extensions/<name>/` with `package.json` |
 | Create standalone extension | `~/.pi/agent/extensions/<name>.ts` |
 | Create skill | `~/.agents/skills/<name>/SKILL.md` |
+| Change which skills one Pi session uses | `alt+s` in Pi, stored in the session file |
 | Change a skill for one skillset | `~/.pi/agent/skillsets/<skillset>/variations/<skill>/SKILL.md` |
 
 ## Conventions

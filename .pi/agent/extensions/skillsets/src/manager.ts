@@ -23,7 +23,12 @@ import {
   previewSkills,
   summarizeDiff,
 } from './resolve.ts'
-import {normalizeName, type Skillset, type SkillsetStore} from './store.ts'
+import type {
+  SessionSkillset,
+  SessionSkillsets,
+  SkillsetStatus,
+} from './session.ts'
+import {normalizeName} from './store.ts'
 import {
   diffStat,
   fit,
@@ -57,15 +62,19 @@ export interface ManagerOptions {
   tui: TUI
   theme: Theme
   keybindings: KeybindingsManager
-  store: SkillsetStore
+  store: SessionSkillsets
   skills: Skill[]
-  getActive: () => string | undefined
   activate: (name: string) => void
-  activeRenamed: (name: string | undefined) => void
   vary: (skillset: string, skill: Skill) => Promise<void>
   close: () => void
 }
 
+const STATUS_FACTS: Record<Exclude<SkillsetStatus, 'saved'>, string> = {
+  edited: 'edited in this session',
+  outdated: 'the saved version is newer',
+  conflict: 'edited here, and saved by another session',
+  unsaved: 'only in this session',
+}
 const CHANGE_CONTEXT = 24
 const WIDE_LAYOUT = 68
 const COMPACT_DETAIL_LINES = 3
@@ -89,7 +98,7 @@ function changeStart(
 
 export class SkillsetManager implements Component, Focusable {
   private pane: Pane = 'skillsets'
-  private skillsets: Skillset[] = []
+  private skillsets: SessionSkillset[] = []
   private selectedSkillset: string | undefined
   private selectedSkill: string | undefined
   private readonly filters: Record<Pane, Input>
@@ -107,7 +116,7 @@ export class SkillsetManager implements Component, Focusable {
       skillsets: new Input({placeholder: 'filter skillsets', placeholderStyle}),
       skills: new Input({placeholder: 'filter skills', placeholderStyle}),
     }
-    this.selectedSkillset = options.getActive()
+    this.selectedSkillset = options.store.active
     this.refresh()
   }
 
@@ -139,13 +148,13 @@ export class SkillsetManager implements Component, Focusable {
     if (!this.skillset) this.selectedSkillset = this.skillsets[0]?.name
   }
 
-  private get skillset(): Skillset | undefined {
+  private get skillset(): SessionSkillset | undefined {
     return this.skillsets.find(
       skillset => skillset.name === this.selectedSkillset,
     )
   }
 
-  private visibleSkillsets(): Skillset[] {
+  private visibleSkillsets(): SessionSkillset[] {
     const query = this.filters.skillsets.getValue()
     return query
       ? fuzzyFilter(this.skillsets, query, skillset => skillset.name)
@@ -171,14 +180,14 @@ export class SkillsetManager implements Component, Focusable {
     return rows.find(row => row.name === this.selectedSkill) ?? rows[0]
   }
 
-  private enabledCount(skillset: Skillset): number {
+  private enabledCount(skillset: SessionSkillset): number {
     return this.options.skills.filter(skill =>
       isEnabled(skillset.skills, skill.name),
     ).length
   }
 
   private variation(
-    skillset: Skillset,
+    skillset: SessionSkillset,
     skill: Skill,
   ): VariationInfo | Error | undefined {
     if (!skillset.variations.includes(skill.name)) return undefined
@@ -199,7 +208,7 @@ export class SkillsetManager implements Component, Focusable {
     return info
   }
 
-  private tokens(skillset: Skillset): number {
+  private tokens(skillset: SessionSkillset): number {
     const cached = this.promptTokens.get(skillset.name)
     if (cached !== undefined) return cached
     const healthy = this.options.skills.filter(
@@ -324,6 +333,10 @@ export class SkillsetManager implements Component, Focusable {
   private handleSkills(data: string): boolean {
     if (matchesKey(data, 'space')) {
       this.toggleSelected()
+    } else if (this.matches(data, 'app.models.save')) {
+      this.saveSkillset()
+    } else if (matchesKey(data, 'ctrl+r')) {
+      this.confirmRevert()
     } else if (matchesKey(data, 'ctrl+e')) {
       this.varySelected()
     } else if (this.matches(data, 'app.session.delete')) {
@@ -387,7 +400,7 @@ export class SkillsetManager implements Component, Focusable {
     this.options.close()
   }
 
-  private usableSkillset(): Skillset {
+  private usableSkillset(): SessionSkillset {
     const skillset = this.skillset
     if (!skillset) throw new Error('Create a skillset first')
     if (skillset.error) throw new Error(skillset.error)
@@ -396,8 +409,48 @@ export class SkillsetManager implements Component, Focusable {
 
   private saveDefault(): void {
     const {name} = this.usableSkillset()
-    this.options.store.setDefault(name)
-    this.message = {text: `New sessions start with ${name}`, kind: 'accent'}
+    this.confirmOverwrite(() => {
+      this.options.store.saveAsDefault(name)
+      this.refresh()
+      this.message = {text: `New sessions start with ${name}`, kind: 'accent'}
+    })
+  }
+
+  private saveSkillset(): void {
+    const {name} = this.usableSkillset()
+    this.confirmOverwrite(() => {
+      this.options.store.save(name)
+      this.refresh()
+      this.message = {
+        text: `Saved ${name}. Other open sessions keep their own version`,
+        kind: 'accent',
+      }
+    })
+  }
+
+  private confirmOverwrite(save: () => void): void {
+    this.refresh()
+    const {name, status} = this.usableSkillset()
+    if (status !== 'conflict') return save()
+    this.confirming = {
+      question: `Another session saved ${name} after you started editing. Overwrite it?`,
+      run: save,
+    }
+  }
+
+  private confirmRevert(): void {
+    this.refresh()
+    const {name, status} = this.usableSkillset()
+    if (status === 'saved') return
+    if (status === 'unsaved')
+      throw new Error(`${name} has no saved version, ctrl+s saves it`)
+    this.confirming = {
+      question: `Go back to the saved ${name} in this session?`,
+      run: () => {
+        this.options.store.revert(name)
+        this.refresh()
+      },
+    }
   }
 
   private openPrompt(action: NamePrompt['action']): void {
@@ -413,12 +466,10 @@ export class SkillsetManager implements Component, Focusable {
   }
 
   private submitName({action, source, input}: NamePrompt): void {
-    const {store, getActive, activeRenamed} = this.options
+    const {store} = this.options
     const name = normalizeName(input.getValue())
     if (action === 'rename' && source) {
-      const wasActive = getActive() === source
       store.rename(source, name)
-      if (wasActive) activeRenamed(name)
     } else {
       store.create(name, source)
     }
@@ -439,7 +490,7 @@ export class SkillsetManager implements Component, Focusable {
     this.confirming = {
       question: `Delete ${skillset.name}${extra}?`,
       run: () => {
-        const wasActive = this.options.getActive() === skillset.name
+        const wasActive = this.options.store.active === skillset.name
         const index = this.skillsets.indexOf(skillset)
         this.options.store.delete(skillset.name)
         this.filters.skillsets.setValue('')
@@ -448,7 +499,6 @@ export class SkillsetManager implements Component, Focusable {
         )?.name
         this.refresh()
         if (!wasActive) return
-        this.options.activeRenamed(undefined)
         this.message = {
           text: 'No skillset in use, so every skill is on',
           kind: 'accent',
@@ -558,7 +608,7 @@ export class SkillsetManager implements Component, Focusable {
 
   private renderTitle(width: number): string {
     const {theme} = this.options
-    const active = this.options.getActive()
+    const active = this.options.store.active
     const status = active
       ? `${theme.fg('success', '●')} ${theme.fg('muted', active)}`
       : theme.fg('muted', 'no skillset in use, every skill is on')
@@ -583,7 +633,7 @@ export class SkillsetManager implements Component, Focusable {
       12,
       ...this.skillsets.map(skillset => skillset.name.length),
     )
-    const leftWidth = Math.min(longestName + 18, Math.floor(width * 0.45))
+    const leftWidth = Math.min(longestName + 25, Math.floor(width * 0.45))
     const divider = this.options.theme.fg('border', ' │ ')
     const left = this.renderSkillsets(leftWidth, height)
     const right = this.renderSkills(width - leftWidth - 3, height)
@@ -594,7 +644,7 @@ export class SkillsetManager implements Component, Focusable {
 
   private renderSkillsets(width: number, height: number): string[] {
     const {theme, store} = this.options
-    const active = this.options.getActive()
+    const active = this.options.store.active
     const defaultName = this.defaultName(store)
     const visible = this.visibleSkillsets()
     const rows = visible.map(skillset => {
@@ -606,7 +656,10 @@ export class SkillsetManager implements Component, Focusable {
         this.pane === 'skillsets',
       )
       const tag =
-        skillset.name === defaultName ? theme.fg('dim', ' default') : ''
+        (skillset.name === defaultName ? theme.fg('dim', ' default') : '') +
+        (skillset.status === 'saved'
+          ? ''
+          : theme.fg('warning', ` ${skillset.status}`))
       const count = skillset.error
         ? theme.fg('error', 'broken')
         : theme.fg('muted', String(this.enabledCount(skillset)))
@@ -627,7 +680,7 @@ export class SkillsetManager implements Component, Focusable {
     ]
   }
 
-  private defaultName(store: SkillsetStore): string | undefined {
+  private defaultName(store: SessionSkillsets): string | undefined {
     try {
       return store.config().default
     } catch {
@@ -675,7 +728,7 @@ export class SkillsetManager implements Component, Focusable {
     return this.input.render(width)[0] ?? ''
   }
 
-  private renderVariationTag(skillset: Skillset, skill: Skill): string {
+  private renderVariationTag(skillset: SessionSkillset, skill: Skill): string {
     const {theme} = this.options
     const variation = this.variation(skillset, skill)
     if (!variation) return ''
@@ -771,6 +824,7 @@ export class SkillsetManager implements Component, Focusable {
     const facts = [`~${this.tokens(skillset)} prompt tokens`]
     if (skillset.variations.length)
       facts.push(`${skillset.variations.length} varied`)
+    if (skillset.status !== 'saved') facts.push(STATUS_FACTS[skillset.status])
     if (skillset.skills.includes('*'))
       facts.push('new skills join automatically')
     const enabled = skills.filter(skill =>
@@ -931,6 +985,12 @@ export class SkillsetManager implements Component, Focusable {
       {key: 'space', label: 'toggle'},
       {key: 'ctrl+e', label: 'vary'},
       ...(varied ? [this.hint('app.session.delete', 'drop variation')] : []),
+      ...(this.skillset && this.skillset.status !== 'saved'
+        ? [
+            this.hint('app.models.save', 'save for new sessions'),
+            {key: 'ctrl+r', label: 'use saved'},
+          ]
+        : []),
       this.hint('app.models.enableAll', 'all'),
       this.hint('app.models.clearAll', 'none'),
       this.hint('app.tools.expand', this.expanded ? 'less' : 'more'),

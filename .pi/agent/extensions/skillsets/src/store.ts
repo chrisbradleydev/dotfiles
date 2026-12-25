@@ -8,14 +8,18 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
+import {createHash} from 'node:crypto'
 import {dirname, join} from 'node:path'
 
 export const FORMAT_VERSION = 1
 export const GENERATED_DIR = '.generated'
 const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const MAX_NAME_LENGTH = 48
+const GENERATED_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000
 
 export interface Skillset {
   name: string
@@ -33,6 +37,12 @@ export interface SkillsetConfig {
 export interface Variation {
   text: string
   base: string
+}
+
+export interface SkillsetContent {
+  description?: string
+  skills: string[]
+  variations: Record<string, Variation>
 }
 
 type JsonObject = Record<string, unknown>
@@ -122,6 +132,40 @@ export class SkillsetStore {
     return this.load(name)
   }
 
+  has(name: string): boolean {
+    return isSafeName(name) && existsSync(this.manifestPath(name))
+  }
+
+  read(name: string): SkillsetContent {
+    const skillset = this.get(name)
+    if (!skillset) throw new Error(`No skillset named ${name}`)
+    if (skillset.error) throw new Error(`${name}: ${skillset.error}`)
+    const {description, skills} = skillset
+    return {
+      skills,
+      variations: Object.fromEntries(
+        skillset.variations.map(skill => [
+          skill,
+          this.readVariation(name, skill),
+        ]),
+      ),
+      ...(description && {description}),
+    }
+  }
+
+  replace(
+    name: string,
+    {skills, variations, description}: SkillsetContent,
+  ): void {
+    this.write(name, {skills, ...(description && {description})})
+    for (const [skill, variation] of Object.entries(variations)) {
+      this.writeVariation(name, skill, variation)
+    }
+    for (const skill of this.listVariations(name)) {
+      if (!Object.hasOwn(variations, skill)) this.deleteVariation(name, skill)
+    }
+  }
+
   create(name: string, copyFrom?: string): void {
     this.assertAvailable(name)
     if (copyFrom === undefined) {
@@ -135,13 +179,11 @@ export class SkillsetStore {
     if (from === to) return
     this.assertAvailable(to)
     renameSync(this.directory(from), this.directory(to))
-    this.removeGenerated(from)
     if (this.config().default === from) this.setDefault(to)
   }
 
   delete(name: string): void {
     rmSync(this.directory(name), {recursive: true})
-    this.removeGenerated(name)
     if (this.config().default === name) this.setDefault(undefined)
   }
 
@@ -172,19 +214,30 @@ export class SkillsetStore {
       recursive: true,
       force: true,
     })
-    rmSync(this.generatedDirectory(skillset, skill), {
-      recursive: true,
-      force: true,
-    })
   }
 
-  generatedDirectory(skillset: string, skill: string): string {
-    return join(this.root, GENERATED_DIR, skillset, skill)
+  prepareGenerated(skill: string, key: string): string {
+    const root = join(this.root, GENERATED_DIR)
+    const ignore = join(root, '.gitignore')
+    if (!existsSync(ignore)) writeFileAtomic(ignore, '*\n')
+    const hash = createHash('sha256').update(key).digest('hex').slice(0, 12)
+    const directory = join(root, `${skill}-${hash}`)
+    mkdirSync(directory, {recursive: true})
+    const now = new Date()
+    utimesSync(directory, now, now)
+    return directory
   }
 
-  ensureGeneratedIgnored(): void {
-    const path = join(this.root, GENERATED_DIR, '.gitignore')
-    if (!existsSync(path)) writeFileAtomic(path, '*\n')
+  pruneGenerated(now = Date.now()): void {
+    const root = join(this.root, GENERATED_DIR)
+    if (!existsSync(root)) return
+    for (const entry of readdirSync(root)) {
+      const path = join(root, entry)
+      const stats = statSync(path, {throwIfNoEntry: false})
+      if (!stats?.isDirectory()) continue
+      if (now - stats.mtimeMs > GENERATED_LIFETIME_MS)
+        rmSync(path, {recursive: true, force: true})
+    }
   }
 
   nameError(name: string): string | undefined {
@@ -258,13 +311,6 @@ export class SkillsetStore {
 
   private updateConfig(changes: SkillsetConfig): void {
     writeJson(this.configPath(), {...this.config(), ...changes})
-  }
-
-  private removeGenerated(skillset: string): void {
-    rmSync(join(this.root, GENERATED_DIR, skillset), {
-      recursive: true,
-      force: true,
-    })
   }
 
   private configPath(): string {

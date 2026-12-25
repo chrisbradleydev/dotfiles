@@ -5,6 +5,7 @@ import {
   type ExtensionContext,
   getAgentDir,
   type SessionEntry,
+  type SessionStartEvent,
   SettingsManager,
   type Skill,
 } from '@earendil-works/pi-coding-agent'
@@ -17,32 +18,54 @@ import {
   loadVariation,
   resolveSkills,
 } from './src/resolve.ts'
-import {type Skillset, SkillsetStore} from './src/store.ts'
+import {
+  emptyState,
+  parseState,
+  type SessionSkillset,
+  SessionSkillsets,
+  type SessionState,
+} from './src/session.ts'
+import {SkillsetStore} from './src/store.ts'
 import {VariationEditor} from './src/variation-editor.ts'
 
 const ENTRY_TYPE = 'skillset'
 const DEFAULT_SHORTCUTS = ['alt+s', 'ctrl+shift+s']
-const CARRIED_SKILLSET = Symbol.for('pi-skillsets.active')
+const CARRIED_STATES = Symbol.for('pi-skillsets.carried-states')
 
-type CarriedState = {[CARRIED_SKILLSET]?: string | undefined}
+type Carrier = {[CARRIED_STATES]?: Map<string, SessionState>}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function savedSkillset(entries: SessionEntry[]): {name?: string} | undefined {
+function savedState(entries: SessionEntry[]): SessionState | undefined {
   for (const entry of entries.toReversed()) {
     if (entry.type === 'custom' && entry.customType === ENTRY_TYPE) {
-      return entry.data as {name?: string}
+      return parseState(entry.data)
     }
   }
   return undefined
 }
 
+function carriedStates(): Map<string, SessionState> {
+  const carrier = globalThis as Carrier
+  return (carrier[CARRIED_STATES] ??= new Map())
+}
+
+function takeCarriedState(sessionFile = ''): SessionState | undefined {
+  const states = carriedStates()
+  const state = states.get(sessionFile)
+  states.delete(sessionFile)
+  return state
+}
+
 export default function skillsetsExtension(pi: ExtensionAPI): void {
   const store = new SkillsetStore(join(getAgentDir(), 'skillsets'))
-  const carried = globalThis as CarriedState
-  let active: string | undefined
+  const skillsets = new SessionSkillsets(store, state => {
+    pi.appendEntry(ENTRY_TYPE, state)
+    isRecorded = true
+  })
+  let isRecorded = false
   let lastWarning: string | undefined
 
   function report(
@@ -83,21 +106,13 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
       .sort((a, b) => a.name.localeCompare(b.name))
   }
 
-  function activeSkillset(ctx: ExtensionContext): Skillset | undefined {
-    if (!active) return undefined
-    const skillset = store.get(active)
-    if (skillset && !skillset.error) return skillset
-    const reason = skillset?.error ?? 'it no longer exists'
-    warnOnce(
-      ctx,
-      `Can't use skillset ${active}, so every skill is on: ${reason}`,
-    )
-    return undefined
+  function activeSkillset(): SessionSkillset | undefined {
+    return skillsets.active ? skillsets.get(skillsets.active) : undefined
   }
 
   function updateStatus(ctx: ExtensionContext): void {
     if (!ctx.hasUI) return
-    const skillset = activeSkillset(ctx)
+    const skillset = activeSkillset()
     if (!skillset) {
       ctx.ui.setStatus(ENTRY_TYPE, undefined)
       return
@@ -105,43 +120,53 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
     const count = installedSkills().filter(skill =>
       isEnabled(skillset.skills, skill.name),
     ).length
-    const label = `${skillset.name} (${count} ${count === 1 ? 'skill' : 'skills'})`
+    const edited = skillset.status === 'saved' ? '' : '*'
+    const label = `${skillset.name}${edited} (${count} ${count === 1 ? 'skill' : 'skills'})`
     ctx.ui.setStatus(ENTRY_TYPE, ctx.ui.theme.fg('dim', label))
   }
 
-  function setActive(ctx: ExtensionContext, name: string | undefined): void {
-    if (name !== active) pi.appendEntry(ENTRY_TYPE, {name})
-    active = name
-    carried[CARRIED_SKILLSET] = name
-    lastWarning = undefined
-    updateStatus(ctx)
+  function restore(ctx: ExtensionContext, state: SessionState): void {
+    try {
+      skillsets.restore(state)
+    } catch (error) {
+      skillsets.restore(emptyState())
+      warnOnce(
+        ctx,
+        `Can't use skillset ${state.name}, so every skill is on: ${errorMessage(error)}`,
+      )
+    }
   }
 
-  function chooseStartingSkillset(ctx: ExtensionContext, reason: string): void {
+  function chooseStartingSkillset(
+    ctx: ExtensionContext,
+    {reason, previousSessionFile}: SessionStartEvent,
+  ): void {
+    const saved = savedState(ctx.sessionManager.getBranch())
+    const carried = takeCarriedState(
+      reason === 'reload'
+        ? ctx.sessionManager.getSessionFile()
+        : previousSessionFile,
+    )
+    const inherited =
+      reason === 'reload'
+        ? (carried ?? saved)
+        : (saved ?? (reason === 'resume' ? undefined : carried))
+    isRecorded = saved !== undefined && Object.keys(saved.copies).length > 0
     const requested = reason === 'startup' ? pi.getFlag('skillset') : undefined
     if (typeof requested === 'string' && requested) {
-      const skillset = store.get(requested)
-      if (skillset && !skillset.error) return setActive(ctx, requested)
-      const message = `Can't use --skillset ${requested}: ${skillset?.error ?? 'no such skillset'}`
-      if (!ctx.hasUI) {
-        console.error(message)
-        process.exit(1)
+      restore(ctx, inherited ?? emptyState())
+      try {
+        return skillsets.use(requested)
+      } catch (error) {
+        const message = `Can't use --skillset ${requested}: ${errorMessage(error)}`
+        if (!ctx.hasUI) {
+          console.error(message)
+          process.exit(1)
+        }
+        report(ctx, message, 'error')
       }
-      report(ctx, message, 'error')
     }
-    const saved = savedSkillset(ctx.sessionManager.getBranch())
-    if (saved) {
-      active = saved.name
-    } else if (
-      reason !== 'startup' &&
-      reason !== 'resume' &&
-      CARRIED_SKILLSET in carried
-    ) {
-      setActive(ctx, carried[CARRIED_SKILLSET])
-    } else {
-      active = store.config().default
-    }
-    carried[CARRIED_SKILLSET] = active
+    restore(ctx, inherited ?? emptyState(store.config().default))
   }
 
   function registerAutocomplete(ctx: ExtensionContext): void {
@@ -154,7 +179,7 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
             column,
             options,
           )
-          const skillset = activeSkillset(ctx)
+          const skillset = activeSkillset()
           if (!suggestions || !skillset) return suggestions
           const items = suggestions.items.filter(
             ({value}) =>
@@ -180,8 +205,8 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
     skillset: string,
     skill: Skill,
   ): Promise<void> {
-    const existing = store.get(skillset)?.variations.includes(skill.name)
-      ? loadVariation(store, skillset, skill)
+    const existing = skillsets.get(skillset)?.variations.includes(skill.name)
+      ? loadVariation(skillsets, skillset, skill)
       : undefined
     const original = existing?.original ?? readFileSync(skill.filePath, 'utf8')
     await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
@@ -199,9 +224,12 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
           getAgentDir(),
         ).getExternalEditorCommand(),
         save: text => {
-          if (text === original) store.deleteVariation(skillset, skill.name)
+          if (text === original) skillsets.deleteVariation(skillset, skill.name)
           else
-            store.writeVariation(skillset, skill.name, {text, base: original})
+            skillsets.writeVariation(skillset, skill.name, {
+              text,
+              base: original,
+            })
         },
         close: () => done(),
       })
@@ -219,11 +247,9 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
         tui,
         theme,
         keybindings,
-        store,
+        store: skillsets,
         skills,
-        getActive: () => active,
         activate: name => useSkillset(ctx, name),
-        activeRenamed: name => setActive(ctx, name),
         vary: (skillset, skill) => varySkill(ctx, skillset, skill),
         close: () => done(),
       })
@@ -232,8 +258,11 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
   }
 
   function useSkillset(ctx: ExtensionContext, name: string): void {
-    if (name === active) return
-    setActive(ctx, name)
+    const before = JSON.stringify(skillsets.snapshot())
+    skillsets.use(name)
+    lastWarning = undefined
+    updateStatus(ctx)
+    if (JSON.stringify(skillsets.snapshot()) === before) return
     const timing = ctx.isIdle() ? '' : ', starting with your next message'
     report(ctx, `Using skillset ${name}${timing}`, 'info')
   }
@@ -262,7 +291,7 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
   pi.registerCommand('skillset', {
     description: 'Manage skillsets, or switch to one by name',
     getArgumentCompletions: prefix => {
-      const items = store
+      const items = skillsets
         .list()
         .filter(
           skillset =>
@@ -278,7 +307,7 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
     handler: async (args, ctx) => {
       const name = args.trim()
       if (!name) return openManager(ctx)
-      const skillset = store.get(name)
+      const skillset = skillsets.get(name)
       if (!skillset) return report(ctx, `No skillset named ${name}`, 'error')
       if (skillset.error)
         return report(ctx, `Can't use ${name}: ${skillset.error}`, 'error')
@@ -289,7 +318,8 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
   pi.on('session_start', (event, ctx) => {
     try {
       store.seed()
-      chooseStartingSkillset(ctx, event.reason)
+      store.pruneGenerated()
+      chooseStartingSkillset(ctx, event)
     } catch (error) {
       report(ctx, `Skillsets: ${errorMessage(error)}`, 'error')
     }
@@ -298,22 +328,35 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
   })
 
   pi.on('session_tree', (_event, ctx) => {
-    const saved = savedSkillset(ctx.sessionManager.getBranch())
-    if (!saved) return
-    active = saved.name
-    carried[CARRIED_SKILLSET] = active
+    const saved = savedState(ctx.sessionManager.getBranch())
+    isRecorded = saved !== undefined
+    if (saved) restore(ctx, saved)
     updateStatus(ctx)
   })
 
+  pi.on('session_shutdown', (event, ctx) => {
+    if (event.reason === 'quit' || event.reason === 'resume') return
+    const sessionFile = ctx.sessionManager.getSessionFile() ?? ''
+    carriedStates().set(sessionFile, skillsets.snapshot())
+  })
+
   pi.on('before_agent_start', (event, ctx) => {
-    const skillset = activeSkillset(ctx)
+    if (!isRecorded) {
+      pi.appendEntry(ENTRY_TYPE, skillsets.snapshot())
+      isRecorded = true
+    }
+    const skillset = activeSkillset()
     if (!skillset) return
     const {skills} = event.systemPromptOptions
-    const resolved = resolveSkills(store, skillset, skills, (skill, error) =>
-      warnOnce(
-        ctx,
-        `Using the original ${skill}, its variation failed: ${errorMessage(error)}`,
-      ),
+    const resolved = resolveSkills(
+      skillsets,
+      skillset,
+      skills,
+      (skill, error) =>
+        warnOnce(
+          ctx,
+          `Using the original ${skill}, its variation failed: ${errorMessage(error)}`,
+        ),
     )
     skills.splice(0, skills.length, ...resolved)
     updateStatus(ctx)
@@ -321,7 +364,7 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
 
   pi.on('input', (event, ctx) => {
     const command = /^\/skill:(\S+)\s*([\s\S]*)$/.exec(event.text)
-    const skillset = command && activeSkillset(ctx)
+    const skillset = command && activeSkillset()
     if (!command || !skillset) return {action: 'continue'}
     const [, name = '', args = ''] = command
     const skill = installedSkills().find(candidate => candidate.name === name)
@@ -334,7 +377,7 @@ export default function skillsetsExtension(pi: ExtensionAPI): void {
     }
     if (!skillset.variations.includes(name)) return {action: 'continue'}
     const [resolved = skill] = resolveSkills(
-      store,
+      skillsets,
       skillset,
       [skill],
       (_, error) =>

@@ -2,7 +2,6 @@ import {
   cpSync,
   existsSync,
   lstatSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -18,7 +17,12 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import {diffLines, type DiffLine, merge3} from './merge.ts'
 import {isEnabled} from './patterns.ts'
-import {type Skillset, type SkillsetStore, writeFileAtomic} from './store.ts'
+import {type Skillset, type Variation, writeFileAtomic} from './store.ts'
+
+export interface VariationSource {
+  readVariation(skillset: string, skill: string): Variation
+  prepareGenerated(skill: string, key: string): string
+}
 
 export type VariationStatus = 'current' | 'merged' | 'conflict'
 
@@ -38,7 +42,7 @@ export interface DiffSummary {
 const READ_ONLY = 0o444
 
 export function loadVariation(
-  store: SkillsetStore,
+  store: VariationSource,
   skillset: string,
   skill: Skill,
 ): EffectiveVariation {
@@ -82,7 +86,7 @@ function isVaried(skillset: Skillset, skill: Skill): boolean {
 }
 
 export function previewSkills(
-  store: SkillsetStore,
+  store: VariationSource,
   skillset: Skillset,
   skills: Skill[],
 ): Skill[] {
@@ -96,7 +100,7 @@ export function previewSkills(
 }
 
 export function resolveSkills(
-  store: SkillsetStore,
+  store: VariationSource,
   skillset: Skillset,
   skills: Skill[],
   onError: (skill: string, error: unknown) => void,
@@ -115,15 +119,16 @@ export function resolveSkills(
 }
 
 function generateSkill(
-  store: SkillsetStore,
+  store: VariationSource,
   skillset: string,
   skill: Skill,
 ): Skill {
   const {text} = loadVariation(store, skillset, skill)
-  const directory = store.generatedDirectory(skillset, skill.name)
+  const directory = store.prepareGenerated(
+    skill.name,
+    `${skill.filePath}\0${text}`,
+  )
   const filePath = join(directory, 'SKILL.md')
-  store.ensureGeneratedIgnored()
-  mkdirSync(directory, {recursive: true})
   linkSupportingFiles(skill, directory)
   if (!existsSync(filePath) || readFileSync(filePath, 'utf8') !== text) {
     writeFileAtomic(filePath, text, READ_ONLY)
@@ -155,6 +160,7 @@ function linkOrCopy(source: string, target: string): void {
       statSync(source).isDirectory() ? 'junction' : 'file',
     )
   } catch {
+    if (isLinkTo(target, source)) return
     cpSync(source, target, {recursive: true})
   }
 }
