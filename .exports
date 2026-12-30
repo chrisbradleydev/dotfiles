@@ -55,6 +55,7 @@ esac
 typeset -U path PATH
 path=(
     $HOME/.local/bin
+    $HOME/.blood/bin
     $BUN_INSTALL/bin
     $CARGO_HOME/bin
     $GOBIN
